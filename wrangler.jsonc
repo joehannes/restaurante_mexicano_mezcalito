@@ -28,7 +28,9 @@
     "bindings": [{ "name": "KITCHEN", "class_name": "KitchenRoom" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["KitchenRoom"] }],
-  "triggers": { "crons": ["*/5 * * * *"] },
+  // No cron: the five-minute tick runs on the KitchenRoom alarm (src/server/tick.ts),
+  // which frees this cron slot for another site. An empty list removes the old one.
+  "triggers": { "crons": [] },
   // Orders, bookings, party requests and The Selector: 30 posts a minute per visitor.
   "ratelimits": [{ "name": "PUBLIC_LIMIT", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } }],
   "vars": {

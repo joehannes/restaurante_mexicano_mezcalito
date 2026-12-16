@@ -1,13 +1,12 @@
 /**
  * The Worker entry: Astro renders every page and API route; this file adds
  * what Astro does not own — WebSockets to the KitchenRoom Durable Object, the
- * Durable Object export itself, the edge cache for public pages, and the cron.
+ * Durable Object export itself, the edge cache for public pages, and waking
+ * the five-minute tick that runs on the Durable Object's alarm.
  */
 import astro from '@astrojs/cloudflare/entrypoints/server';
-import { localNow } from './domain/schedule';
 import { staffFor } from './server/access';
-import { sendReminders } from './server/notify';
-import { expireUnpaid } from './server/payments';
+import { runTick } from './server/tick';
 
 export { KitchenRoom } from './server/kitchen';
 
@@ -41,9 +40,17 @@ async function cachedPage(request: Request, env: Env, ctx: ExecutionContext): Pr
   return copy;
 }
 
+/** When this isolate last made sure the tick's alarm is set. */
+let tickCheckedAt = 0;
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (Date.now() - tickCheckedAt > 10 * 60_000) {
+      tickCheckedAt = Date.now();
+      const kitchen = env.KITCHEN.get(env.KITCHEN.idFromName('kitchen'));
+      ctx.waitUntil(kitchen.fetch('https://kitchen/tick', { method: 'POST' }).then(() => undefined, () => undefined));
+    }
     if (url.pathname === '/ws') {
       const tag = url.searchParams.get('tag') ?? '';
       if (!PUBLIC_TAG.test(tag)) return new Response('Forbidden', { status: 403 });
@@ -64,9 +71,8 @@ export default {
     if (!import.meta.env.DEV && request.method === 'GET' && !url.search && CACHEABLE.test(url.pathname)) return cachedPage(request, env, ctx);
     return astro.fetch(request, env, ctx);
   },
-  // Every five minutes: cancel online orders left unpaid, send same-day booking reminders.
+  // Only runs if a cron trigger is added back to wrangler.jsonc; the alarm does this job now.
   async scheduled(_controller, env, ctx) {
-    const { date, minutes } = localNow(new Date(), env.TIMEZONE);
-    ctx.waitUntil(Promise.allSettled([expireUnpaid(env), sendReminders(env, date, minutes)]));
+    ctx.waitUntil(runTick(env));
   },
 } satisfies ExportedHandler<Env>;

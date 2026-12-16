@@ -5,8 +5,12 @@
  * connects tagged `order:<code>`. When an order is placed or changes status,
  * the server POSTs to /broadcast and only the matching sockets hear it.
  * Uses the WebSocket Hibernation API, so idle screens cost nothing.
+ *
+ * Its alarm also runs the five-minute tick (server/tick.ts): POST /tick
+ * starts the alarm if none is set, and each alarm sets the next one.
  */
 import { DurableObject } from 'cloudflare:workers';
+import { runTick, TICK_MS } from './tick';
 
 export interface KitchenMessage {
   /** `board`, or `order:<code>`. */
@@ -33,6 +37,11 @@ export class KitchenRoom extends DurableObject<Env> {
       return new Response(null, { status: 204 });
     }
 
+    if (url.pathname === '/tick' && request.method === 'POST') {
+      if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 10_000);
+      return new Response(null, { status: 204 });
+    }
+
     const tag = url.searchParams.get('tag') ?? '';
     if (request.headers.get('Upgrade') !== 'websocket' || !TAG.test(tag)) {
       return new Response('Expected a WebSocket upgrade with a valid tag', { status: 400 });
@@ -40,6 +49,14 @@ export class KitchenRoom extends DurableObject<Env> {
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server, [tag]);
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  override async alarm() {
+    try {
+      await runTick(this.env);
+    } finally {
+      await this.ctx.storage.setAlarm(Date.now() + TICK_MS);
+    }
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
